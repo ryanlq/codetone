@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codetone — MIDI 自动编曲</title>
+<meta name="description" content="上传旋律 MIDI，自动生成和弦、贝斯与鼓轨编曲，浏览器本地处理不上传，可试听并导出 WAV / MIDI。">
+<style>
+  :root { --bg:#14161a; --panel:#1d2026; --panel2:#23262e; --text:#e8eaf0; --muted:#9aa1b1;
+          --accent:#e8b34b; --accent2:#5ec8d8; --border:#30343f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width:980px; margin:0 auto; padding:28px 18px 48px; }
+  h1 { font-size:34px; margin:0; letter-spacing:.5px; }
+  h1 .tone { color:var(--accent); }
+  .sub { color:var(--muted); margin:8px 0 24px; font-size:15px; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:12px;
+           padding:18px; margin-bottom:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .row + .row { margin-top:12px; }
+  button, select { background:var(--panel2); color:var(--text); border:1px solid var(--border);
+    border-radius:8px; padding:9px 16px; font-size:14px; cursor:pointer; }
+  button:hover, select:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#1a1405; border-color:var(--accent); font-weight:600; }
+  button.active { border-color:var(--accent); color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  label { color:var(--muted); font-size:14px; }
+  #drop { border:1.5px dashed var(--border); border-radius:12px; padding:22px; text-align:center;
+          color:var(--muted); cursor:pointer; transition:border-color .15s; }
+  #drop.over { border-color:var(--accent); color:var(--text); }
+  #info { color:var(--muted); font-size:13.5px; line-height:1.7; }
+  #info b { color:var(--text); font-weight:600; }
+  canvas { width:100%; height:300px; display:block; background:#101216; border-radius:8px; }
+  .legend { display:flex; gap:16px; font-size:13px; color:var(--muted); margin-top:10px; flex-wrap:wrap; }
+  .legend span::before { content:""; display:inline-block; width:10px; height:10px;
+    border-radius:2px; margin-right:6px; background:var(--c); }
+  .track { display:flex; align-items:center; gap:12px; padding:7px 0; }
+  .track .name { width:52px; font-size:14px; }
+  .track .dot { width:10px; height:10px; border-radius:2px; background:var(--c); }
+  .track input[type=range] { flex:1; accent-color:var(--accent); }
+  .track button { padding:5px 12px; font-size:13px; }
+  .track button.muted { color:#e06c5c; border-color:#e06c5c; }
+  #progressWrap { flex:1; height:6px; background:var(--panel2); border-radius:3px; overflow:hidden; min-width:120px; }
+  #progress { height:100%; width:0; background:var(--accent); }
+  #time { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+  #status { color:var(--accent2); font-size:13.5px; min-height:20px; }
+  .foot { color:var(--muted); font-size:12.5px; line-height:1.8; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>code<span class="tone">tone</span></h1>
+  <p class="sub">上传旋律 MIDI，自动编曲（和弦 / 贝斯 / 鼓），浏览器本地处理不上传。旋律一个音不动。</p>
+
+  <div class="panel">
+    <div id="drop">把 .mid 文件拖到这里，或点击选择文件
+      <input type="file" id="file" accept=".mid,.midi,audio/midi" hidden>
+    </div>
+    <div class="row">
+      <button id="example">载入示例旋律</button>
+      <label>风格</label>
+      <button class="style active" data-style="pop">流行抒情</button>
+      <button class="style" data-style="electronic">电子</button>
+      <button class="style" data-style="guofeng">古风</button>
+      <label>调性</label>
+      <select id="key"><option value="auto">自动检测</option></select>
+    </div>
+    <p id="info"></p>
+  </div>
+
+  <div class="panel">
+    <canvas id="roll"></canvas>
+    <div class="legend">
+      <span style="--c:#e8b34b">旋律（锁定）</span>
+      <span style="--c:#5ec8d8">和弦</span>
+      <span style="--c:#9b7ede">贝斯</span>
+      <span style="--c:#e06c5c">鼓</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button id="play" class="primary">▶ 播放</button>
+      <button id="stop">■ 停止</button>
+      <button id="ab">A/B：全部轨</button>
+      <div id="progressWrap"><div id="progress"></div></div>
+      <span id="time">0:00 / 0:00</span>
+    </div>
+    <div id="tracks"></div>
+    <div class="row">
+      <button id="exportWav">导出 WAV（当前混音）</button>
+      <button id="exportMidi">导出编曲 MIDI</button>
+      <span id="status"></span>
+    </div>
+  </div>
+
+  <p class="foot">
+    说明：多轨 MIDI 会自动取音符最多的一轨作为旋律（跳过鼓通道）；速度读取文件内第一个 tempo，缺失时按 120 BPM。
+    编曲由本地规则引擎按调性与和声进行生成，试听与 WAV 导出使用同一合成引擎（Walzer，MIT），全程不上传任何数据。
+    v0 原型：Piano Roll 只读显示，编辑功能后续加入。
+  </p>
+</div>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
