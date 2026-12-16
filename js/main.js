@@ -2,6 +2,22 @@ import { parseMidi, exampleIR, arrange, irToScore, irToMidi, renderWav,
          detectKey, keyLabel, NOTE_NAMES } from "./music.js";
 import { Player, validateScore } from "../vendor/walzer/index.js";
 
+// The Walzer engine wasm is stored base64-encoded (music-engine.wasm.b64)
+// so the whole site can be pushed as text files. Intercept its fetch and
+// decode on the fly; everything else passes through untouched.
+const _fetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input.url;
+  if (url && url.includes("music-engine.wasm") && !url.endsWith(".b64")) {
+    const text = await (await _fetch(url + ".b64", init)).text();
+    const bin = atob(text.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, { headers: { "Content-Type": "application/wasm" } });
+  }
+  return _fetch(input, init);
+};
+
 const $ = (id) => document.getElementById(id);
 const COLORS = { melody: "#e8b34b", chords: "#5ec8d8", bass: "#9b7ede", drums: "#e06c5c" };
 const state = {
