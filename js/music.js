@@ -17,7 +17,9 @@ export function parseMidi(arrayBuffer, sourceName = "uploaded.mid") {
   const dv = new DataView(arrayBuffer);
   let pos = 0;
   const ascii = (p, n) => String.fromCharCode(...buf.subarray(p, p + n));
-  if (buf.length < 14 || ascii(0, 4) !== "MThd") throw new Error("不是标准 MIDI 文件（缺少 MThd 头）");
+  if (buf.length === 0) throw new Error("这个文件是空的，换一个 .mid 文件试试");
+  if (buf.length < 14 || ascii(0, 4) !== "MThd")
+    throw new Error("这不像是 MIDI 文件。codetone 需要 .mid / .midi 文件（从 DAW 或打谱软件导出），音频文件（mp3/wav）暂时不支持");
   const hlen = dv.getUint32(4);
   const ntrk = dv.getUint16(10);
   const division = dv.getUint16(12);
@@ -92,7 +94,18 @@ export function parseMidi(arrayBuffer, sourceName = "uploaded.mid") {
 
 // Built-in example: the spike's synthetic 12-bar A-minor melody (96bpm).
 const EXAMPLE = [[1440,240,64,70],[1680,240,67,88],[1920,480,69,104],[2400,240,72,92],[2640,240,71,74],[2880,960,69,80],[3840,720,65,98],[4560,240,69,86],[4800,480,67,68],[5280,480,64,60],[5760,320,67,110],[6080,320,64,84],[6400,320,72,96],[6720,960,74,78],[7680,120,71,118],[7800,120,74,90],[7920,120,71,76],[8040,120,67,64],[8160,360,69,102],[8520,120,67,58],[8640,960,64,72],[9600,160,69,108],[9760,160,72,88],[9920,160,76,124],[10080,480,74,92],[10560,240,72,70],[10800,240,71,62],[11040,480,69,84],[11520,1440,65,66],[12960,480,64,42],[13440,480,67,96],[13920,480,71,100],[14400,240,74,88],[14640,240,71,74],[14880,1200,69,90],[16080,240,72,94],[16320,480,71,80],[16800,480,69,76],[17520,240,65,100],[18000,240,69,86],[18240,720,67,72],[18960,240,64,64],[19200,240,76,70],[19440,240,74,78],[19680,240,72,86],[19920,240,71,94],[20160,240,69,102],[20400,240,67,110],[20640,480,64,116],[21120,1920,69,88]];
-export function exampleIR() {
+// Guofeng example: 8-bar D-major pentatonic melody, 72bpm.
+const EXAMPLE_GUOFENG = [[0,960,74,92],[960,480,78,84],[1440,480,76,78],[1920,720,74,88],[2640,240,71,70],[2880,960,69,80],[3840,480,71,76],[4320,480,74,86],[4800,960,76,90],[5760,1440,78,96],[7200,480,76,74],[7680,480,74,84],[8160,480,71,72],[8640,480,69,78],[9120,480,71,82],[9600,1920,69,88],[11520,480,66,74],[12000,480,69,80],[12480,960,71,86],[13440,1920,74,94]];
+export function exampleIR(kind = "pop") {
+  if (kind === "guofeng") {
+    return {
+      bpm: 72, bpmFromFile: true, tempoCount: 1, timeSignature: [4, 4], ppq: 480, bars: 8,
+      sourceName: "古风示例旋律（D 宫五声）",
+      trackInfo: { totalGroups: 1, chosenName: "示例", chosenChannel: 0, chosenNotes: EXAMPLE_GUOFENG.length },
+      tracks: [{ id: "melody", name: "旋律", locked: true,
+        notes: EXAMPLE_GUOFENG.map(([s, d, p, v]) => ({ startTick: s, durTicks: d, pitch: p, velocity: v })) }],
+    };
+  }
   return {
     bpm: 96, bpmFromFile: true, tempoCount: 1, timeSignature: [4, 4], ppq: 480, bars: 12,
     sourceName: "示例旋律（A 小调）",

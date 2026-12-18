@@ -22,7 +22,8 @@ const $ = (id) => document.getElementById(id);
 const COLORS = { melody: "#e8b34b", chords: "#5ec8d8", bass: "#9b7ede", drums: "#e06c5c" };
 const state = {
   baseIR: null, arranged: null, score: null, style: "pop", keyChoice: "auto",
-  player: null, playing: false, abMelodyOnly: false,
+  player: null, playerReady: null, playerQueue: Promise.resolve(),
+  playBusy: false, playing: false, abMelodyOnly: false,
   levels: { melody: 1, chords: 1, bass: 1, drums: 1 },
   muted: { melody: false, chords: false, bass: false, drums: false },
 };
@@ -53,16 +54,22 @@ async function refresh() {
     `${b.timeSignature[0]}/${b.timeSignature[1]} · ${b.bars} 小节 · 旋律 ${b.tracks[0].notes.length} 音` +
     (b.trackInfo.totalGroups > 1
       ? ` · 多轨文件共 ${b.trackInfo.totalGroups} 组，取「${b.trackInfo.chosenName}」为旋律` : "") +
-    `<br>调性 <b>${keyLabel(usedKey)}</b>${state.keyChoice === "auto" ? "（自动检测）" : ""} · ` +
-    `和弦进行（逐小节根音）：${chordsPerBar.join(" – ")}` +
+    `<br>调性 <b>${keyLabel(usedKey)}</b>${state.keyChoice === "auto" ? "（自动检测）" : ""}` +
     (errors.length ? `<br>⚠ Score 校验：${errors.join("; ")}` : "");
+  $("chords").innerHTML =
+    `<span class="chords-label">和弦进行</span>` +
+    chordsPerBar.map(c => `<span class="chord">${c}</span>`).join("");
   drawRoll(0);
   buildTrackControls();
   updateTime(0);
   if (state.player) {
-    if (state.playing) await state.player.update(state.score);
-    else await state.player.load(state.score);
-    applyLevels();
+    const player = state.player;
+    const score = state.score;
+    await queuePlayer(async () => {
+      if (state.playing) await player.update(score);
+      else await player.load(score);
+      applyLevels();
+    });
   }
 }
 
@@ -163,13 +170,34 @@ function updateTime(pos) {
   $("time").textContent = `${fmt(pos)} / ${fmt(total)}`;
   $("progress").style.width = total ? `${Math.min(100, pos / total * 100)}%` : "0";
 }
-async function ensurePlayer() {
+function queuePlayer(op) {
+  const run = state.playerQueue.then(op, op);
+  state.playerQueue = run.catch(() => {});
+  return run;
+}
+
+function ensurePlayer() {
   if (!state.player) {
-    state.player = new Player({ base: new URL("../vendor/walzer/", import.meta.url) });
-    await state.player.load(state.score);
-    applyLevels();
+    const player = new Player({ base: new URL("../vendor/walzer/", import.meta.url) });
+    state.player = player;
+    // iOS Safari only unlocks Web Audio from the tap itself. Resume before
+    // the engine/worklet/wasm load, not after those awaits finish.
+    player.context.resume().catch(() => {});
+    const ready = queuePlayer(async () => {
+      await player.load(state.score);
+      applyLevels();
+      return player;
+    });
+    state.playerReady = ready;
+    ready.catch(() => {
+      if (state.playerReady === ready) {
+        player.dispose?.();
+        state.player = null;
+        state.playerReady = null;
+      }
+    });
   }
-  return state.player;
+  return state.playerReady;
 }
 let raf = null;
 function tickLoop() {
@@ -186,19 +214,44 @@ function stopPlayback() {
   if (raf) cancelAnimationFrame(raf);
 }
 $("play").onclick = async () => {
+  if (state.playBusy) return;
+  state.playBusy = true;
+  const btn = $("play");
+  const firstLoad = !state.player;
+  if (firstLoad) {
+    btn.disabled = true;
+    btn.textContent = "正在加载音频引擎…";
+    setStatus("首次播放需要加载本地音频引擎，稍等一下。");
+  }
   try {
     const p = await ensurePlayer();
+    let queued;
+    do { queued = state.playerQueue; await queued; }
+    while (queued !== state.playerQueue);
     if (state.playing) { await p.pause(); stopPlayback(); return; }
+    if (p.context.state !== "running") await p.context.resume();
+    if (p.context.state !== "running") {
+      setStatus("浏览器还没放行声音，再点一次播放。");
+      return;
+    }
     if (p.ended() || p.position() >= state.score.seconds - 0.05) await p.play(0);
     else if (p.position() > 0) await p.resume();
     else await p.play(0);
     state.playing = true;
-    $("play").textContent = "⏸ 暂停";
+    btn.textContent = "⏸ 暂停";
+    setStatus("");
     tickLoop();
-  } catch (e) { setStatus("播放出错：" + e.message); }
+  } catch (e) {
+    setStatus("播放出错：" + e.message);
+    if (!state.playing) btn.textContent = "▶ 播放";
+  } finally {
+    btn.disabled = false;
+    if (!state.playing && btn.textContent === "正在加载音频引擎…") btn.textContent = "▶ 播放";
+    state.playBusy = false;
+  }
 };
 $("stop").onclick = async () => {
-  if (!state.player) return;
+  if (!state.player || state.playBusy) return;
   await state.player.pause();
   await state.player.seek(0);
   stopPlayback();
@@ -214,7 +267,13 @@ $("ab").onclick = () => {
 };
 
 // ---------- Input ----------
-$("example").onclick = () => loadIR(exampleIR());
+$("example").onclick = () => loadIR(exampleIR("pop"));
+$("exampleGuofeng").onclick = () => {
+  state.style = "guofeng";
+  document.querySelectorAll(".style").forEach(b =>
+    b.classList.toggle("active", b.dataset.style === "guofeng"));
+  loadIR(exampleIR("guofeng"));
+};
 document.querySelectorAll(".style").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll(".style").forEach(b => b.classList.remove("active"));
@@ -226,9 +285,11 @@ document.querySelectorAll(".style").forEach(btn => {
 $("key").onchange = () => { state.keyChoice = $("key").value; refresh().catch(e => setStatus("出错：" + e.message)); };
 async function handleFile(file) {
   try {
+    if (file.size === 0) throw new Error("这个文件是空的，换一个 .mid 文件试试");
+    if (file.size > 20 * 1024 * 1024) throw new Error("文件太大了（超过 20MB），旋律 MIDI 一般只有几十 KB，请确认选对了文件");
     const buf = await file.arrayBuffer();
     loadIR(parseMidi(buf, file.name));
-  } catch (e) { setStatus("解析失败：" + e.message); }
+  } catch (e) { setStatus("没能打开这个文件：" + e.message); }
 }
 $("file").onchange = (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); };
 const drop = $("drop");

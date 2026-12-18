@@ -1,12 +1,14 @@
-# codetone v0 MVP 原型
+# codetone — MIDI 自动编曲工具
 
-上传旋律 MIDI → 规则编曲引擎生成和弦/贝斯/鼓三轨 → Walzer WASM 引擎试听/渲染。
-全部浏览器本地处理，无后端。旋律轨锁定，编曲不改旋律一个音。
+**在线使用：https://ryanlq.github.io/codetone/**
+
+上传旋律 MIDI → 自动生成和弦 / 贝斯 / 鼓三轨伴奏 → 试听并导出 WAV / MIDI。
+不用注册、不用积分、文件不上传，全部在浏览器本地处理；旋律轨锁定，一个音不改。
+三种风格：流行抒情 / 电子 / 古风（五声音阶开放和弦）。
 
 ## 本地预览
 
 ```bash
-cd ~/workspace/goals/codetone-music-generation-website/app
 python3 -m http.server 8000
 # 打开 http://localhost:8000
 ```
@@ -15,23 +17,26 @@ python3 -m http.server 8000
 
 ## 结构
 
-- `index.html` — 页面（中文 UI，深色主题）
-- `js/music.js` — 核心：MIDI 解析、调性检测（Krumhansl）、三风格编曲
-  （流行抒情/电子/古风）、IR→Walzer ScoreV2 adapter、MIDI 导出、WAV 渲染（引擎 WASM ABI）
-- `js/main.js` — UI 逻辑：上传/拖放、Piano Roll 只读 canvas、播放控制、
-  每轨静音/音量、A/B、导出
-- `vendor/walzer/` — walzerjs 0.2.0（MIT）：`index.js` + `engine/`（wasm + worklet）。
-  纯合成音色，零采样；未包含任何 opt-in 采样包。
+- `index.html` — 页面（中文 UI，深色主题，含使用步骤与 FAQ）
+- `js/music.js` — 核心：MIDI 解析、调性检测（Krumhansl）、三风格编曲、
+  IR→Walzer ScoreV2 adapter、MIDI 导出、WAV 渲染（引擎 WASM ABI）
+- `js/main.js` — UI 逻辑：上传/拖放、示例旋律、Piano Roll 只读 canvas、
+  播放控制（首次点击解锁音频）、每轨静音/音量、A/B、导出
+- `vendor/walzer/` — walzerjs 0.2.0（MIT）：`index.js` + `engine/`。
+  引擎 wasm 以 base64 文本存放（`music-engine.wasm.b64`），页面加载时解码，
+  以便全站以文本文件形式推送；纯合成音色，零采样，不含任何 opt-in 采样包。
 
 ## 设计要点
 
 - codetone 自有 IR（轨道×音符事件），adapter 直构 ScoreV2，Walzer 只是可替换的
   试听/渲染引擎；试听与 WAV 导出同一引擎，听到的就是导出的。
 - 多轨 MIDI 取音符最多的一轨为旋律（跳过鼓通道）；tempo 取文件第一个，缺失默认 120。
-- 自然语言入口未做（MIDI 先行，用户 2026-12-17 确认）。
+- 自然语言入口未做（MIDI 先行）。
 
 ## 已知限制
 
-- Piano Roll 只读，无编辑；无撤销/工程保存。
+- Piano Roll 只读，无逐音编辑；无撤销/工程保存。
 - 变速 MIDI 只取第一个 tempo；SMPTE 格式不支持。
-- 合成音色（无采样钢琴/GM），听感待真实浏览器验证。
+- 合成音色（无采样钢琴/GM）。
+
+codetone 是 [GetDone 工具箱](https://getdone.cc/) 的一员。
