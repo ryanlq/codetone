@@ -1,6 +1,8 @@
 import { parseMidi, exampleIR, arrange, irToScore, irToMidi, renderWav,
-         detectKey, keyLabel } from "./music.js";
-import { Player, validateScore } from "../vendor/walzer/index.js";
+         renderCompiledWav, detectKey, keyLabel } from "./music.js";
+import { CAPABILITY_EXAMPLES } from "./examples.js";
+import { Player, validateScore, compileProgram, loadSamplePacks, AUDIO_URL }
+  from "../vendor/walzer/index.js";
 
 // The Walzer engine wasm is stored base64-encoded (music-engine.wasm.b64)
 // so the whole site can be pushed as text files. Intercept its fetch and
@@ -23,6 +25,7 @@ const COLORS = { melody: "#e8b34b", chords: "#5ec8d8", bass: "#9b7ede", drums: "
 const TRACK_NAMES = { melody: "旋律", chords: "和弦", bass: "贝斯", drums: "鼓" };
 const state = {
   baseIR: null, arranged: null, score: null, chordsPerBar: [],
+  mode: "arrange", example: null, playable: null, loadingSamples: false,
   style: "pop", keyChoice: "auto", density: 0.55, seed: 1, seedHistory: [],
   player: null, playerReady: null, playerQueue: Promise.resolve(),
   playBusy: false, playing: false, abMelodyOnly: false,
@@ -52,6 +55,7 @@ for (const mode of ["major", "minor"])
   }
 
 async function refresh() {
+  if (state.mode === "example") { drawRoll(state.player?.position() ?? 0); return; }
   if (!state.baseIR) return;
   const key = state.keyChoice === "auto" ? null
     : { tonic: +state.keyChoice.split(":")[0], mode: state.keyChoice.split(":")[1] };
@@ -61,6 +65,7 @@ async function refresh() {
   state.arranged = ir;
   state.chordsPerBar = chordsPerBar;
   state.score = irToScore(ir, { style: state.style, title: "codetone" });
+  state.playable = state.score;
   const errors = validateScore(state.score);
   const b = state.baseIR;
   $("fileName").textContent = b.sourceName;
@@ -75,7 +80,7 @@ async function refresh() {
   updateTime(state.player?.position() ?? 0);
   if (state.player) {
     const player = state.player;
-    const score = state.score;
+    const score = state.playable;
     await queuePlayer(async () => {
       if (state.playing) await player.update(score); // seamless while playing
       else await player.load(score);
@@ -85,7 +90,15 @@ async function refresh() {
 }
 const refreshSafe = () => refresh().catch(e => toast("出错：" + e.message, { error: true }));
 
+function setArrangeControlsEnabled(on) {
+  document.querySelectorAll(".style").forEach(b => b.disabled = !on);
+  for (const id of ["density", "dice", "prevVariant", "key"]) $(id).disabled = !on;
+}
 function loadIR(ir) {
+  state.mode = "arrange";
+  state.example = null;
+  $("capability").value = "";
+  setArrangeControlsEnabled(true);
   state.baseIR = ir;
   state.seed = 1;
   state.seedHistory = [];
@@ -226,13 +239,19 @@ function queuePlayer(op) {
 }
 function ensurePlayer() {
   if (!state.player) {
-    const player = new Player({ base: new URL("../vendor/walzer/", import.meta.url) });
+    const player = new Player({
+      base: new URL("../vendor/walzer/", import.meta.url),
+      onProgress: ({ done, total, bytes }) => {
+        if (state.loadingSamples && total > 0)
+          toast(`加载采样中… ${done}/${total}（${(bytes / 1048576).toFixed(1)} MB）`, { sticky: true });
+      },
+    });
     state.player = player;
     // iOS Safari only unlocks Web Audio from the tap itself. Resume before
     // the engine/worklet/wasm load, not after those awaits finish.
     player.context.resume().catch(() => {});
     const ready = queuePlayer(async () => {
-      await player.load(state.score);
+      await player.load(state.playable);
       applyLevels();
       return player;
     });
@@ -271,11 +290,15 @@ async function togglePlay() {
     btn.textContent = "加载引擎…";
     toast("首次播放需要加载本地音频引擎，稍等一下。", { sticky: true });
   }
+  state.loadingSamples = state.mode === "example";
   try {
     const p = await ensurePlayer();
     let queued;
     do { queued = state.playerQueue; await queued; }
     while (queued !== state.playerQueue);
+    state.loadingSamples = false;
+    if (p.missing?.length)
+      toast(`有 ${p.missing.length} 个采样没加载成功（网络不可达？），对应音符不会出声。`, { error: true });
     if (state.playing) { await p.pause(); stopPlayback(); return; }
     if (p.context.state !== "running") await p.context.resume();
     if (p.context.state !== "running") {
@@ -293,6 +316,7 @@ async function togglePlay() {
     toast("播放出错：" + e.message, { error: true });
     if (!state.playing) btn.textContent = "▶ 播放";
   } finally {
+    state.loadingSamples = false;
     btn.disabled = false;
     if (!state.playing && btn.textContent === "加载引擎…") btn.textContent = "▶ 播放";
     state.playBusy = false;
@@ -356,6 +380,83 @@ $("prevVariant").onclick = () => {
   refreshSafe();
 };
 
+
+// ---------- Capability-test examples (sampled instruments / FX) ----------
+// Examples compile through Walzer's own compiler so sample resolution
+// (zones, roots, loops, URLs) is exact; the piano roll gets an IR-shaped
+// view derived from the compiled score events.
+function scoreToIR(score, title) {
+  const ppq = 480, bpm = Math.round(score.cps * 60 * (score.beatsPerCycle ?? 4));
+  const secPerTick = 60 / bpm / ppq;
+  const ids = ["melody", "chords", "bass", "drums"];
+  const tracks = ids.map(id => ({ id, name: TRACK_NAMES[id], locked: id === "melody", notes: [] }));
+  for (const e of score.events) {
+    const ti = Math.min(e.track, 3);
+    tracks[ti].notes.push({
+      startTick: Math.round(e.t / secPerTick),
+      durTicks: Math.max(30, Math.round(e.d / secPerTick)),
+      pitch: e.note != null ? Math.round(e.note) : (ti === 3 ? 36 : 60),
+      velocity: Math.round((e.p?.velocity ?? 1) * 110),
+    });
+  }
+  return { bpm, timeSignature: [4, 4], ppq, bars: score.cycles,
+           sourceName: title, tracks,
+           trackInfo: { totalGroups: 1, chosenName: title } };
+}
+async function loadExample(ex) {
+  toast(`载入「${ex.label}」…`, { sticky: true });
+  try {
+    await loadSamplePacks(["fluid", "vcsl"]);
+    const compiled = compileProgram(ex.build());
+    if (compiled.warnings.length) throw new Error(compiled.warnings.join("; "));
+    const errors = validateScore(compiled.score);
+    if (errors.length) throw new Error(errors.join("; "));
+    state.mode = "example";
+    state.example = { ...ex, compiled };
+    state.score = compiled.score;
+    state.playable = compiled;
+    state.arranged = scoreToIR(compiled.score, ex.title);
+    state.chordsPerBar = ex.chords;
+    setArrangeControlsEnabled(false);
+    $("fileName").textContent = ex.title;
+    $("fileName").title = ex.title;
+    $("meta").innerHTML =
+      `<b>${ex.label}</b> · ${state.arranged.bpm} BPM · 4/4 · ${compiled.score.cycles} 小节`;
+    $("variant").textContent = "";
+    drawRoll(0);
+    updateTime(0);
+    if (state.player) {
+      const player = state.player;
+      state.loadingSamples = true;
+      try {
+        await queuePlayer(async () => {
+          if (state.playing) await player.update(compiled);
+          else await player.load(compiled);
+          applyLevels();
+        });
+        if (player.missing?.length)
+          toast(`有 ${player.missing.length} 个采样没加载成功（网络不可达？），对应音符不会出声。`, { error: true });
+        else hideToast();
+      } finally { state.loadingSamples = false; }
+    } else {
+      hideToast();
+    }
+  } catch (e) {
+    $("capability").value = "";
+    toast("示例载入失败：" + e.message, { error: true });
+  }
+}
+for (const ex of CAPABILITY_EXAMPLES) {
+  const o = document.createElement("option");
+  o.value = ex.id;
+  o.textContent = ex.label;
+  $("capability").appendChild(o);
+}
+$("capability").onchange = (e) => {
+  const ex = CAPABILITY_EXAMPLES.find(x => x.id === e.target.value);
+  if (ex) loadExample(ex);
+};
+
 // ---------- Input ----------
 $("open").onclick = () => $("file").click();
 $("example").onclick = () => loadIR(exampleIR("pop"));
@@ -410,12 +511,28 @@ $("exportWav").onclick = async () => {
   const btn = $("exportWav");
   btn.disabled = true;
   try {
-    const levels = {};
-    for (const id of Object.keys(state.levels)) levels[id] = effectiveLevel(id);
-    const score = irToScore(state.arranged, { style: state.style, title: "codetone", trackLevels: levels });
-    const { blob, seconds, peak } = await renderWav(
-      score, new URL("../vendor/walzer/engine/music-engine.wasm", import.meta.url),
-      (p) => toast(`渲染 WAV 中… ${Math.round(p * 100)}%`, { sticky: true }));
+    const wasmUrl = new URL("../vendor/walzer/engine/music-engine.wasm", import.meta.url);
+    const onP = (p) => toast(`渲染 WAV 中… ${Math.round(p * 100)}%`, { sticky: true });
+    let result;
+    if (state.mode === "example") {
+      // Sampled example: fetch + decode its samples, inline them, render.
+      // Track levels are baked by scaling event gains in a score copy.
+      const compiled = state.example.compiled;
+      const ids = ["melody", "chords", "bass", "drums"];
+      const events = compiled.score.events.map(e => {
+        const level = effectiveLevel(ids[Math.min(e.track, 3)]);
+        return level === 1 ? e
+          : { ...e, p: { ...e.p, gain: +(((e.p?.gain ?? 0.8) * level).toFixed(4)) } };
+      });
+      result = await renderCompiledWav(
+        { ...compiled, score: { ...compiled.score, events } }, wasmUrl, AUDIO_URL, onP);
+    } else {
+      const levels = {};
+      for (const id of Object.keys(state.levels)) levels[id] = effectiveLevel(id);
+      const score = irToScore(state.arranged, { style: state.style, title: "codetone", trackLevels: levels });
+      result = await renderWav(score, wasmUrl, onP);
+    }
+    const { blob, seconds, peak } = result;
     download(blob, "codetone.wav");
     toast(`WAV 已导出：${seconds.toFixed(1)} 秒，峰值 ${peak.toFixed(2)}`);
   } catch (e) { toast("WAV 渲染失败：" + e.message, { error: true }); }

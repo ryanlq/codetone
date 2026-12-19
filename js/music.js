@@ -513,3 +513,86 @@ export async function renderWav(score, wasmUrl, onProgress = () => {}) {
   return { blob: new Blob([head.buffer, pcm.buffer.slice(0, dataLen)], { type: "audio/wav" }),
            seconds: done / sr, peak };
 }
+
+// ---------- WAV render for compiled Walzer programs (sampled examples) ----------
+// The engine ABI takes one JSON score, so sampled assets must travel inline
+// as PCM arrays. Fetch each source file once, decode it with Web Audio,
+// trim it to the longest gate that uses it (+ ring-out), and inline it.
+// `audioBase` is Walzer's AUDIO_URL: bundled sources are relative paths
+// under it. Throws with the failing URL when a sample cannot be fetched.
+export async function renderCompiledWav(compiled, wasmUrl, audioBase, onProgress = () => {}) {
+  const { score, sources } = compiled;
+  const byUrl = new Map();
+  for (const [id, src] of Object.entries(sources)) {
+    const url = src.bundled ? audioBase + src.url.split("/").pop() : src.url;
+    if (!byUrl.has(url)) byUrl.set(url, []);
+    byUrl.get(url).push([id, src]);
+  }
+  const decodeCtx = new OfflineAudioContext(2, 1, 48000);
+  const decode = async (buf) => {
+    const audio = await decodeCtx.decodeAudioData(buf.slice(0));
+    return { sampleRate: audio.sampleRate,
+             data: audio.getChannelData(0),
+             right: audio.numberOfChannels > 1 ? audio.getChannelData(1) : undefined };
+  };
+  // Longest gate per asset, so 6 s piano zones do not all ship in full.
+  const need = {};
+  for (const e of score.events) {
+    if (!("sample" in e.src)) continue;
+    const ring = e.src.loop ? e.src.loop[1] + 0.5 : e.d + 1.0;
+    need[e.src.sample] = Math.max(need[e.src.sample] ?? 0, ring);
+  }
+  const assets = {};
+  let doneFiles = 0;
+  for (const [url, entries] of byUrl) {
+    onProgress(doneFiles / Math.max(1, byUrl.size) * 0.5);
+    let res;
+    try { res = await fetch(url); } catch { throw new Error(`采样下载失败：${url}`); }
+    if (!res.ok) throw new Error(`采样下载失败（${res.status}）：${url}`);
+    const buf = await res.arrayBuffer();
+    let zones = null;
+    if (entries[0][1].format === "webaudiofont") {
+      // Zones are base64 audio in file:'…' fields, in zone order.
+      const text = new TextDecoder().decode(buf);
+      zones = [...text.matchAll(/file:'([A-Za-z0-9+/=]+)'/g)].map(m => m[1]);
+    }
+    for (const [id, src] of entries) {
+      let pcm;
+      if (zones) {
+        const b64 = zones[src.zone ?? 0];
+        if (!b64) throw new Error(`采样区缺失：${id}`);
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        pcm = await decode(bytes.buffer);
+      } else {
+        pcm = await decode(buf);
+      }
+      const maxFrames = Math.min(pcm.data.length,
+        Math.ceil((need[id] ?? pcm.data.length / pcm.sampleRate) * pcm.sampleRate));
+      const round = (ch) => Array.from(ch.subarray(0, maxFrames), v => Math.round(Math.max(-0.999, Math.min(0.999, v)) * 1e4) / 1e4);
+      assets[id] = {
+        sampleRate: pcm.sampleRate, frames: maxFrames,
+        channels: pcm.right ? 2 : 1, license: src.license,
+        data: round(pcm.data),
+        ...(pcm.right ? { right: round(pcm.right) } : {}),
+      };
+    }
+    doneFiles++;
+  }
+  // Clamp sustain loops to the decoded length (MP3 padding shifts it a
+  // hair; the engine rejects a loop that ends past the asset).
+  const events = score.events.map(e => {
+    if (!("sample" in e.src) || !e.src.loop) return e;
+    const a = assets[e.src.sample];
+    if (!a) return e;
+    const len = a.frames / a.sampleRate;
+    const [lo, hi] = e.src.loop;
+    if (lo >= 0 && hi > lo && hi <= len) return e;
+    const end = Math.min(hi, len), start = Math.max(0, Math.min(lo, end - 0.01));
+    if (end - start < 0.005) { const { loop, ...src } = e.src; return { ...e, src }; }
+    return { ...e, src: { ...e.src, loop: [start, end] } };
+  });
+  const inline = { ...score, events, assets };
+  return renderWav(inline, wasmUrl, p => onProgress(0.5 + p * 0.5));
+}
