@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>codetone — MIDI 自动编曲工具 | 旋律加伴奏，不用注册、不上传文件</title>
 <meta name="description" content="codetone 是免费的在线 MIDI 自动编曲工具：上传旋律 MIDI，自动生成和弦、贝斯与鼓轨伴奏，流行抒情 / 电子 / 古风三种风格。旋律一音不改，全部在浏览器本地处理，不用注册、不用积分、文件不上传，可试听并导出 WAV / MIDI。">
 <meta name="keywords" content="MIDI自动编曲,旋律加伴奏,MIDI编曲工具,自动配伴奏,古风编曲,免费编曲工具,codetone">
@@ -15,198 +15,159 @@
 <meta property="og:url" content="https://ryanlq.github.io/codetone/">
 <meta property="og:locale" content="zh_CN">
 <meta name="twitter:card" content="summary">
-<meta name="theme-color" content="#14161a">
+<meta name="theme-color" content="#101216">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
 <style>
-  :root { --bg:#14161a; --panel:#1d2026; --panel2:#23262e; --text:#e8eaf0; --muted:#9aa1b1;
-          --accent:#e8b34b; --accent2:#5ec8d8; --border:#30343f; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text);
-         font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
-  .wrap { max-width:980px; margin:0 auto; padding:28px 18px 48px; }
-  h1 { font-size:34px; margin:0; letter-spacing:.5px; }
-  h1 .tone { color:var(--accent); }
-  .tagline { font-size:19px; line-height:1.55; margin:14px 0 6px; font-weight:600; }
-  .sub { color:var(--muted); margin:0 0 18px; font-size:15px; line-height:1.7; }
-  .badges { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 24px; padding:0; list-style:none; }
-  .badges li { border:1px solid var(--border); border-radius:999px; padding:5px 13px;
-               font-size:13px; color:var(--accent2); background:var(--panel); }
-  .panel { background:var(--panel); border:1px solid var(--border); border-radius:12px;
-           padding:18px; margin-bottom:16px; }
-  .panel h2 { font-size:17px; margin:0 0 12px; }
-  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-  .row + .row { margin-top:12px; }
+  :root { --bg:#101216; --panel:#171a20; --panel2:#1f232c; --text:#e8eaf0; --muted:#8b93a5;
+          --accent:#e8b34b; --cyan:#5ec8d8; --purple:#9b7ede; --red:#e06c5c; --border:#282d38; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); overflow:hidden;
+         font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         display:grid; grid-template-rows:52px 1fr auto; height:100dvh; }
   button, select { background:var(--panel2); color:var(--text); border:1px solid var(--border);
-    border-radius:8px; padding:9px 16px; font-size:14px; cursor:pointer; min-height:40px; }
+    border-radius:8px; padding:7px 13px; font-size:13.5px; cursor:pointer; min-height:36px;
+    font-family:inherit; white-space:nowrap; }
   button:hover, select:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); color:#1a1405; border-color:var(--accent); font-weight:600; }
+  button:active { transform:translateY(1px); }
+  button:disabled { opacity:.45; cursor:default; transform:none; }
+  button.primary { background:var(--accent); color:#1a1405; border-color:var(--accent); font-weight:700; }
   button.active { border-color:var(--accent); color:var(--accent); }
-  button:disabled { opacity:.45; cursor:default; }
-  label { color:var(--muted); font-size:14px; }
-  #drop { border:1.5px dashed var(--border); border-radius:12px; padding:22px; text-align:center;
-          color:var(--muted); cursor:pointer; transition:border-color .15s; line-height:1.7; }
-  #drop.over { border-color:var(--accent); color:var(--text); }
-  #drop b { color:var(--text); }
-  #info { color:var(--muted); font-size:13.5px; line-height:1.7; }
-  #info b { color:var(--text); font-weight:600; }
-  #chords { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:4px; }
-  .chords-label { color:var(--muted); font-size:13px; margin-right:2px; }
-  .chord { background:var(--panel2); border:1px solid var(--border); border-radius:6px;
-           padding:2px 9px; font-size:13px; color:var(--accent2);
-           font-variant-numeric:tabular-nums; }
-  canvas { width:100%; height:300px; display:block; background:#101216; border-radius:8px; }
-  .legend { display:flex; gap:16px; font-size:13px; color:var(--muted); margin-top:10px; flex-wrap:wrap; }
-  .legend span::before { content:""; display:inline-block; width:10px; height:10px;
-    border-radius:2px; margin-right:6px; background:var(--c); }
-  .track { display:flex; align-items:center; gap:12px; padding:7px 0; }
-  .track .name { width:52px; font-size:14px; flex:none; }
-  .track .dot { width:10px; height:10px; border-radius:2px; background:var(--c); flex:none; }
-  .track input[type=range] { flex:1; min-width:60px; accent-color:var(--accent); height:28px; }
-  .track button { padding:5px 12px; font-size:13px; min-height:36px; flex:none; }
-  .track button.muted { color:#e06c5c; border-color:#e06c5c; }
-  #progressWrap { flex:1; height:6px; background:var(--panel2); border-radius:3px; overflow:hidden; min-width:100px; }
+  input[type=range] { accent-color:var(--accent); }
+
+  /* top bar */
+  header { display:flex; align-items:center; gap:10px; padding:0 14px;
+           background:var(--panel); border-bottom:1px solid var(--border); min-width:0; }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:700; font-size:17px;
+           letter-spacing:.4px; flex:none; }
+  .brand img { width:28px; height:28px; border-radius:7px; display:block; }
+  .brand .tone { color:var(--accent); }
+  #fileName { color:var(--muted); font-size:13px; overflow:hidden; text-overflow:ellipsis;
+              white-space:nowrap; flex:1; min-width:0; }
+  .top-actions { display:flex; gap:8px; flex:none; }
+
+  /* main: track rail + piano roll */
+  main { display:grid; grid-template-columns:196px 1fr; min-height:0; }
+  #tracks { background:var(--panel); border-right:1px solid var(--border);
+            padding:12px; display:flex; flex-direction:column; gap:8px; overflow-y:auto; }
+  .track { background:var(--panel2); border:1px solid var(--border); border-radius:10px; padding:10px; }
+  .track .head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .track .dot { width:10px; height:10px; border-radius:3px; flex:none; }
+  .track .name { font-size:14px; font-weight:600; flex:1; }
+  .track .lock { color:var(--muted); font-size:11px; }
+  .track button { padding:3px 10px; font-size:12px; min-height:28px; }
+  .track button.muted { color:var(--red); border-color:var(--red); }
+  .track input[type=range] { width:100%; height:24px; margin:0; }
+  #rollWrap { position:relative; min-width:0; min-height:0; }
+  #roll { position:absolute; inset:0; width:100%; height:100%; display:block; }
+
+  /* transport */
+  footer { background:var(--panel); border-top:1px solid var(--border);
+           padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+           display:flex; flex-direction:column; gap:10px; }
+  .trow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  #play { min-width:96px; min-height:42px; font-size:15px; }
+  #stop { min-height:42px; }
+  #progressWrap { flex:1; height:6px; background:var(--panel2); border-radius:3px;
+                  overflow:hidden; min-width:80px; }
   #progress { height:100%; width:0; background:var(--accent); }
   #time { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
-  #status { color:var(--accent2); font-size:13.5px; min-height:20px; line-height:1.6; }
-  .steps { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
-  .step { background:var(--panel2); border:1px solid var(--border); border-radius:10px; padding:14px; }
-  .step .n { color:var(--accent); font-weight:700; font-size:20px; }
-  .step h3 { margin:6px 0 4px; font-size:15px; }
-  .step p { margin:0; color:var(--muted); font-size:13.5px; line-height:1.65; }
-  .styles { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:12px; }
-  .style-card { background:var(--panel2); border:1px solid var(--border); border-radius:10px; padding:14px; }
-  .style-card h3 { margin:0 0 4px; font-size:15px; color:var(--accent); }
-  .style-card p { margin:0; color:var(--muted); font-size:13.5px; line-height:1.65; }
-  details { border-top:1px solid var(--border); padding:12px 2px; }
-  details:first-of-type { border-top:none; }
-  summary { cursor:pointer; font-size:15px; padding:4px 0; }
-  details p { color:var(--muted); font-size:14px; line-height:1.75; margin:8px 0 2px; }
-  .foot { color:var(--muted); font-size:12.5px; line-height:1.8; margin-top:8px; }
-  .foot a { color:var(--accent2); }
-  @media (max-width:640px) {
-    .wrap { padding:20px 12px 40px; }
-    h1 { font-size:28px; }
-    .tagline { font-size:17px; }
-    .panel { padding:14px; }
-    button, select { min-height:44px; padding:10px 14px; }
-    canvas { height:210px; }
-    .steps, .styles { grid-template-columns:1fr; }
-    #progressWrap { order:5; flex-basis:100%; }
-    #time { order:6; }
-    .track .name { width:44px; }
+  .seg { display:flex; border:1px solid var(--border); border-radius:9px; overflow:hidden; }
+  .seg button { border:none; border-radius:0; background:transparent; min-height:38px; }
+  .seg button.active { background:var(--accent); color:#1a1405; font-weight:700; }
+  .ctl { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; }
+  #density { width:150px; height:28px; }
+  #dice { font-size:15px; }
+  #variant { color:var(--muted); font-size:12.5px; font-variant-numeric:tabular-nums; }
+  #ab.holding { background:var(--accent); color:#1a1405; border-color:var(--accent); font-weight:700; }
+  #meta { color:var(--muted); font-size:13px; margin-left:auto; font-variant-numeric:tabular-nums; }
+  #meta b { color:var(--text); }
+
+  /* toast + drag overlay */
+  #toast { position:fixed; left:50%; bottom:150px; transform:translate(-50%,16px);
+           background:#262b36; color:var(--text); border:1px solid var(--border);
+           border-radius:10px; padding:10px 18px; font-size:14px; max-width:88vw;
+           opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; z-index:30;
+           box-shadow:0 8px 28px rgba(0,0,0,.45); text-align:center; }
+  #toast.show { opacity:1; transform:translate(-50%,0); }
+  #toast.error { border-color:var(--red); }
+  #dragOverlay { position:fixed; inset:0; z-index:40; display:none;
+                 background:rgba(16,18,22,.82); align-items:center; justify-content:center; }
+  #dragOverlay.over { display:flex; }
+  #dragOverlay .box { border:2px dashed var(--accent); border-radius:18px;
+                      padding:44px 60px; font-size:20px; font-weight:600; }
+
+  @media (max-width:720px) {
+    body { grid-template-rows:48px 1fr auto; }
+    header { padding:0 10px; gap:8px; }
+    .brand span { display:none; }
+    #fileName { font-size:12px; }
+    .top-actions button { padding:7px 9px; font-size:12.5px; }
+    main { grid-template-columns:1fr; grid-template-rows:1fr auto; }
+    #rollWrap { order:1; }
+    #tracks { order:2; flex-direction:row; border-right:none; border-top:1px solid var(--border);
+              padding:8px; gap:6px; overflow:visible; }
+    .track { flex:1; padding:7px 8px; min-width:0; }
+    .track .head { gap:5px; margin-bottom:2px; }
+    .track .name { font-size:12.5px; }
+    .track .lock { display:none; }
+    .track button { padding:2px 7px; font-size:11px; min-height:26px; }
+    footer { padding:8px 10px calc(8px + env(safe-area-inset-bottom)); gap:8px; }
+    #density { width:110px; }
+    #meta { margin-left:0; }
+    #toast { bottom:190px; }
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>code<span class="tone">tone</span></h1>
-    <p class="tagline">上传旋律 MIDI，自动配上和弦、贝斯和鼓——旋律一音不改。</p>
-    <p class="sub">免费在线 MIDI 自动编曲工具。打开页面就能编，不用等云端排队，也不用把曲子交出去。</p>
-    <ul class="badges">
-      <li>不用注册</li>
-      <li>不用积分</li>
-      <li>文件不上传 · 本地处理</li>
-      <li>旋律一音不改</li>
-      <li>打开即编曲</li>
-    </ul>
-  </header>
 
-  <main>
-  <section class="panel" aria-label="上传与编曲设置">
-    <div id="drop"><b>把 .mid 文件拖到这里</b>，或点击选择文件<br>文件只在你的浏览器里处理，不会上传到任何服务器
-      <input type="file" id="file" accept=".mid,.midi,audio/midi" hidden>
-    </div>
-    <div class="row">
-      <button id="example">示例旋律 · 流行</button>
-      <button id="exampleGuofeng">示例旋律 · 古风</button>
-      <label>风格</label>
+<header>
+  <div class="brand"><img src="./favicon.svg" alt=""><span>code<span class="tone">tone</span></span></div>
+  <div id="fileName"></div>
+  <div class="top-actions">
+    <button id="open" title="打开旋律 MIDI 文件（也可拖放进窗口）">打开 MIDI</button>
+    <button id="example" title="载入示例旋律">示例</button>
+    <button id="exampleGuofeng" title="载入古风示例旋律">古风示例</button>
+    <button id="exportWav" title="导出当前混音 WAV">导出 WAV</button>
+    <button id="exportMidi" title="导出四轨编曲 MIDI">导出 MIDI</button>
+  </div>
+  <input type="file" id="file" accept=".mid,.midi,audio/midi" hidden>
+</header>
+
+<main>
+  <aside id="tracks" aria-label="轨道"></aside>
+  <section id="rollWrap" aria-label="Piano Roll"><canvas id="roll"></canvas></section>
+</main>
+
+<footer>
+  <div class="trow">
+    <button id="play" class="primary" title="播放 / 暂停（空格）">▶ 播放</button>
+    <button id="stop" title="停止">■</button>
+    <div id="progressWrap"><div id="progress"></div></div>
+    <span id="time">0:00 / 0:00</span>
+    <button id="ab" title="按住只听旋律，松开恢复全部轨">按住听旋律</button>
+  </div>
+  <div class="trow">
+    <div class="seg" role="group" aria-label="风格">
       <button class="style active" data-style="pop">流行抒情</button>
       <button class="style" data-style="electronic">电子</button>
       <button class="style" data-style="guofeng">古风</button>
-      <label>调性</label>
-      <select id="key"><option value="auto">自动检测</option></select>
     </div>
-    <p id="info"></p>
-    <div id="chords" aria-label="和弦进行"></div>
-  </section>
+    <label class="ctl">能量
+      <input type="range" id="density" min="0" max="100" value="55"
+             title="伴奏密度：左稀疏，右满编">
+    </label>
+    <button id="dice" title="同一旋律换一版编曲">🎲 换一版</button>
+    <button id="prevVariant" title="回到上一版编曲" disabled>↩ 上一版</button>
+    <span id="variant"></span>
+    <label class="ctl">调性 <select id="key"><option value="auto">自动</option></select></label>
+    <span id="meta"></span>
+  </div>
+</footer>
 
-  <section class="panel" aria-label="Piano Roll 预览">
-    <canvas id="roll"></canvas>
-    <div class="legend">
-      <span style="--c:#e8b34b">旋律（锁定）</span>
-      <span style="--c:#5ec8d8">和弦</span>
-      <span style="--c:#9b7ede">贝斯</span>
-      <span style="--c:#e06c5c">鼓</span>
-    </div>
-  </section>
+<div id="toast" role="status"></div>
+<div id="dragOverlay"><div class="box">松开，载入 MIDI</div></div>
 
-  <section class="panel" aria-label="试听与导出">
-    <div class="row">
-      <button id="play" class="primary">▶ 播放</button>
-      <button id="stop">■ 停止</button>
-      <button id="ab">A/B：全部轨</button>
-      <div id="progressWrap"><div id="progress"></div></div>
-      <span id="time">0:00 / 0:00</span>
-    </div>
-    <div id="tracks"></div>
-    <div class="row">
-      <button id="exportWav">导出 WAV（当前混音）</button>
-      <button id="exportMidi">导出编曲 MIDI</button>
-      <span id="status"></span>
-    </div>
-  </section>
-
-  <section class="panel" aria-label="使用步骤">
-    <h2>三步给旋律配上伴奏</h2>
-    <div class="steps">
-      <div class="step"><span class="n">1</span><h3>上传旋律 MIDI</h3>
-        <p>从 DAW、打谱软件导出 .mid 文件拖进来即可。没有文件？先用内置示例旋律试。</p></div>
-      <div class="step"><span class="n">2</span><h3>选风格，听编曲</h3>
-        <p>流行抒情、电子、古风三种风格即时切换，调性自动检测。每轨可静音、调音量，A/B 对比原旋律。</p></div>
-      <div class="step"><span class="n">3</span><h3>导出成品</h3>
-        <p>导出 WAV 直接分享，或导出四轨编曲 MIDI 回到你的 DAW 里继续精修。</p></div>
-    </div>
-    <div class="styles">
-      <div class="style-card"><h3>流行抒情</h3>
-        <p>铺底和弦 + 根音贝斯 + 常规鼓组，适合抒情歌、民谣的旋律打样。</p></div>
-      <div class="style-card"><h3>电子</h3>
-        <p>琶音和弦、八度跳跃贝斯、四踩底鼓，节奏感拉满。</p></div>
-      <div class="style-card"><h3>古风</h3>
-        <p>五声音阶开放和弦、疏朗的根音与轻打击乐，给国风旋律留白——这是别家编曲工具很少做的。</p></div>
-    </div>
-  </section>
-
-  <section class="panel" aria-label="常见问题">
-    <h2>常见问题</h2>
-    <details>
-      <summary>我的文件会上传到服务器吗？</summary>
-      <p>不会。解析、编曲、试听、导出全部在你的浏览器本地完成，文件不离开你的设备。关掉页面，什么都不会留下。</p>
-    </details>
-    <details>
-      <summary>旋律会被改吗？</summary>
-      <p>一个音都不会改。你的旋律轨是锁定的，codetone 只在它周围添加和弦、贝斯和鼓三轨伴奏。导出的 MIDI 里旋律轨与原文件逐音一致。</p>
-    </details>
-    <details>
-      <summary>支持什么样的 MIDI 文件？</summary>
-      <p>标准 .mid / .midi 文件（PPQ 时间格式）。多轨文件会自动取音符最多的一轨作为旋律（跳过鼓通道），速度读取文件内第一个 tempo，没有则按 120 BPM。mp3 / wav 等音频文件暂时不支持。</p>
-    </details>
-    <details>
-      <summary>能导出什么格式？</summary>
-      <p>WAV（当前混音，含每轨音量与静音设置，48kHz 双声道）和四轨编曲 MIDI（旋律 / 和弦 / 贝斯 / 鼓分轨），可导入任何 DAW 继续制作。</p>
-    </details>
-    <details>
-      <summary>免费吗？要注册吗？</summary>
-      <p>免费，不用注册，没有积分、没有次数限制。因为全部本地处理，我们没有服务器成本，你也不用排队等待。</p>
-    </details>
-  </section>
-  </main>
-
-  <footer class="foot">
-    <p>说明：编曲由本地规则引擎按调性与和声进行生成，试听与 WAV 导出使用同一合成引擎（Walzer，MIT 开源）。
-    Piano Roll 目前只读显示，逐音编辑后续加入。</p>
-    <p>codetone 是 <a href="https://getdone.cc/" rel="noopener">GetDone 工具箱</a> 的一员——更多免费、本地处理的在线工具在那里。</p>
-  </footer>
-</div>
 <script type="module" src="./js/main.js"></script>
 </body>
 </html>

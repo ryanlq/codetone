@@ -179,7 +179,23 @@ function chordCandidates(key, style) {
   });
 }
 
-function chooseChords(ir, key, style) {
+// Deterministic PRNG so a seed always reproduces the same arrangement variant.
+export function mulberry32(seed) {
+  let a = (seed >>> 0) || 1;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function chooseChords(ir, key, style, seed = 1) {
+  const rng = mulberry32(seed * 7919 + 13);
+  // Small per-bar/candidate jitter: variants explore nearby progressions
+  // without ever picking a chord that fights the melody.
+  const jitter = [];
+  for (let b = 0; b < ir.bars; b++) jitter.push(chordCandidates(key, style).map(() => (rng() - 0.5) * 1.1));
   const melody = ir.tracks[0].notes;
   const ticksPerBar = ir.ppq * ir.timeSignature[0] * 4 / ir.timeSignature[1];
   const cands = chordCandidates(key, style);
@@ -206,7 +222,7 @@ function chooseChords(ir, key, style) {
     if (b === 0 && c.tonic) s += 2.5;
     if (b === ir.bars - 1 && c.tonic) s += 2.0;
     if (b === ir.bars - 2 && c.dominant) s += 1.0;
-    return s;
+    return s + (jitter[b]?.[c.degree] ?? 0);
   };
   // Dynamic programming over bars.
   let dp = cands.map(c => ({ score: fit(0, c), path: [c] }));
@@ -233,66 +249,111 @@ const nearPitch = (pc, target) => {
   return p;
 };
 
-export function arrange(ir, { style = "pop", key = null } = {}) {
+export function arrange(ir, { style = "pop", key = null, density = 0.55, seed = 1 } = {}) {
   const melody = ir.tracks[0];
   const usedKey = key ?? detectKey(melody.notes);
-  const chordsPerBar = chooseChords(ir, usedKey, style);
+  const chordsPerBar = chooseChords(ir, usedKey, style, seed);
   const ppq = ir.ppq;
   const quartersPerBar = ir.timeSignature[0] * 4 / ir.timeSignature[1];
   const barTicks = ppq * quartersPerBar;
   const chords = [], bass = [], drums = [];
+  const d = Math.max(0, Math.min(1, density));
+  // Density layers are nested sets: every event at a lower density also
+  // exists at a higher one, so event count grows monotonically with the slider.
+  const mid = d >= 0.34, high = d >= 0.68, full = d >= 0.88;
+  const vel = (v) => Math.max(1, Math.min(127, Math.round(v * (0.78 + 0.4 * d))));
   const add = (arr, bar, beat, durBeats, pitch, velocity) => {
     if (beat >= quartersPerBar) return;
     arr.push({
       startTick: Math.round(bar * barTicks + beat * ppq),
       durTicks: Math.max(30, Math.round(Math.min(durBeats, quartersPerBar - beat) * ppq)),
-      pitch, velocity,
+      pitch, velocity: vel(velocity),
     });
   };
-  // Leave the first bar's pickup space alone if the melody starts late.
   const firstMelodyBeat = melody.notes.length ? melody.notes[0].startTick / ppq : 0;
   const introSkipBeat = firstMelodyBeat >= 2 ? Math.floor(firstMelodyBeat) : 0;
 
   for (let b = 0; b < ir.bars; b++) {
     const c = chordsPerBar[b];
+    const rng = mulberry32(seed * 104729 + b * 1299709 + style.length * 31);
     const root = nearPitch(c.rootPc, 57);
+    // Seeded voicing variant: drop the top note an octave, or lift the root.
     const voicing = c.intervals.map(iv => root + iv);
+    const vRoll = rng();
+    if (vRoll < 0.3) voicing[voicing.length - 1] -= 12;
+    else if (vRoll > 0.75) voicing[0] += 12;
     const bassRoot = nearPitch(c.rootPc, 43);
     const fifth = bassRoot + 7 > 55 ? bassRoot - 5 : bassRoot + 7;
+    // Seeded bass colour note: fifth, octave, or approach from below.
+    const colour = [fifth, bassRoot + 12, bassRoot - 1][Math.floor(rng() * 3)];
     const skip = b === 0 ? introSkipBeat : 0;
+    const at = (beat) => beat >= skip;
 
     if (style === "pop") {
-      for (const beat of [0, 2]) if (beat >= skip)
-        for (const p of voicing) add(chords, b, beat, 1.95, p, 50);
-      for (const [beat, p, v] of [[0, bassRoot, 92], [1.5, bassRoot, 72], [2, fifth, 84], [3.5, bassRoot, 70]])
-        if (beat >= skip) add(bass, b, beat, 0.45, p, v);
+      for (const p of voicing) if (at(0)) add(chords, b, 0, mid ? 1.95 : quartersPerBar - 0.05, p, 50);
+      if (mid) for (const p of voicing) if (at(2)) add(chords, b, 2, 1.95, p, 48);
+      if (high) for (const beat of [1, 3]) if (at(beat))
+        for (const p of voicing.slice(1)) add(chords, b, beat, 0.45, p + 12, 40);
+      if (full && at(3.5)) add(chords, b, 3.5, 0.45, voicing[voicing.length - 1] + 12, 44);
+      if (at(0)) add(bass, b, 0, 0.45, bassRoot, 92);
+      if (at(2)) add(bass, b, 2, 0.45, colour, 84);
+      if (mid) {
+        if (at(1.5)) add(bass, b, 1.5, 0.4, bassRoot, 72);
+        if (at(3.5)) add(bass, b, 3.5, 0.4, bassRoot, 70);
+      }
+      if (high) for (const beat of [0.5, 2.5]) if (at(beat)) add(bass, b, beat, 0.35, bassRoot + 12, 62);
       if (b > 0 || skip === 0) {
-        for (const beat of [0, 2]) if (beat >= skip) add(drums, b, beat, 0.25, 36, 108);
-        for (const beat of [1, 3]) if (beat >= skip) add(drums, b, beat, 0.25, 38, 98);
-        for (let e = 0; e < quartersPerBar * 2; e++)
-          if (e / 2 >= skip) add(drums, b, e / 2, 0.12, 42, e % 2 ? 44 : 64);
+        if (at(0)) add(drums, b, 0, 0.25, 36, 108);
+        if (at(1)) add(drums, b, 1, 0.25, 38, 98);
+        if (mid) {
+          if (at(2)) add(drums, b, 2, 0.25, 36, 106);
+          if (at(3)) add(drums, b, 3, 0.25, 38, 96);
+          for (let beat = 0; beat < quartersPerBar; beat++)
+            if (at(beat)) add(drums, b, beat, 0.12, 42, 60);
+        }
+        if (high) for (let e = 1; e < quartersPerBar * 2; e += 2)
+          if (at(e / 2)) add(drums, b, e / 2, 0.12, 42, 42);
+        if (full) {
+          if (at(3.5)) add(drums, b, 3.5, 0.2, 46, 58);
+          if (rng() < 0.6 && at(3.75)) add(drums, b, 3.75, 0.12, 38, 70); // seeded fill
+        }
       }
     } else if (style === "electronic") {
-      // Arpeggiated chord eighths + offbeat bass + four-on-the-floor.
-      const arp = [...voicing, voicing[1] + 12, voicing[2] + 12, voicing[1] + 12];
-      for (let e = 0; e < quartersPerBar * 2; e++)
-        if (e / 2 >= skip) add(chords, b, e / 2, 0.42, arp[e % arp.length], e % 2 ? 58 : 72);
-      for (let e = 0; e < quartersPerBar * 2; e++)
-        if (e / 2 >= skip) add(bass, b, e / 2, 0.4, e % 2 ? bassRoot + 12 : bassRoot, e % 2 ? 78 : 96);
+      const arpBase = [...voicing, voicing[1] + 12, voicing[2] + 12, voicing[1] + 12];
+      const arp = rng() < 0.5 ? arpBase : [...arpBase].reverse(); // seeded arp direction
+      const arpStep = mid ? 0.5 : 1;
+      for (let beat = 0; beat < quartersPerBar; beat += arpStep)
+        if (at(beat)) add(chords, b, beat, 0.42, arp[Math.round(beat / arpStep) % arp.length], beat % 1 ? 58 : 72);
+      if (high) for (let beat = 0.25; beat < quartersPerBar; beat += 0.5)
+        if (at(beat)) add(chords, b, beat, 0.2, arp[Math.floor(beat * 2) % arp.length] + 12, 44);
       for (let beat = 0; beat < quartersPerBar; beat++)
-        if (beat >= skip) add(drums, b, beat, 0.25, 36, 112);
-      for (const beat of [1, 3]) if (beat >= skip) add(drums, b, beat, 0.25, 38, 100);
-      for (let e = 1; e < quartersPerBar * 2; e += 2)
-        if (e / 2 >= skip) add(drums, b, e / 2, 0.2, 46, 66);
+        if (at(beat)) add(bass, b, beat, 0.4, bassRoot, 96);
+      if (mid) for (let beat = 0.5; beat < quartersPerBar; beat += 1)
+        if (at(beat)) add(bass, b, beat, 0.4, colour === fifth ? bassRoot + 12 : colour, 78);
+      if (high) for (let beat = 0.25; beat < quartersPerBar; beat += 1)
+        if (at(beat)) add(bass, b, beat, 0.18, bassRoot, 58);
+      for (let beat = 0; beat < quartersPerBar; beat++)
+        if (at(beat)) add(drums, b, beat, 0.25, 36, 112);
+      for (const beat of [1, 3]) if (at(beat)) add(drums, b, beat, 0.25, 38, 100);
+      if (mid) for (let beat = 0.5; beat < quartersPerBar; beat += 1)
+        if (at(beat)) add(drums, b, beat, 0.2, 46, 66);
+      if (high) for (let beat = 0; beat < quartersPerBar; beat += 0.5)
+        if (at(beat)) add(drums, b, beat, 0.1, 42, beat % 1 ? 40 : 52);
+      if (full && rng() < 0.6 && at(3.75)) add(drums, b, 3.75, 0.12, 38, 76);
     } else { // guofeng: sparse open chords, root/fifth bass, light percussion
       if (skip < quartersPerBar)
         for (const p of voicing) add(chords, b, Math.max(0, skip), quartersPerBar - skip - 0.05, p, 44);
-      if (0 >= skip) add(bass, b, 0, 1.8, bassRoot, 78);
-      if (2 >= skip && quartersPerBar > 2) add(bass, b, 2, 1.8, fifth, 66);
+      if (high && at(2)) for (const p of voicing.slice(1)) add(chords, b, 2, 1.9, p, 38);
+      if (full) for (const beat of [1, 3]) if (at(beat))
+        add(chords, b, beat, 0.9, voicing[Math.floor(rng() * voicing.length)] + 12, 40);
+      if (at(0)) add(bass, b, 0, 1.8, bassRoot, 78);
+      if (mid && at(2) && quartersPerBar > 2) add(bass, b, 2, 1.8, colour === bassRoot - 1 ? fifth : colour, 66);
+      if (high && at(3) && quartersPerBar > 3) add(bass, b, 3, 0.9, bassRoot + 12, 54);
       if (b > 0) {
         add(drums, b, 0, 0.3, 36, 72);
-        if (quartersPerBar > 2) add(drums, b, 2, 0.15, 42, 52);
-        if (b % 2 === 1 && quartersPerBar > 3) add(drums, b, 3.5, 0.12, 42, 44);
+        if (mid && quartersPerBar > 2) add(drums, b, 2, 0.15, 42, 52);
+        if (high && b % 2 === 1 && quartersPerBar > 3) add(drums, b, 3.5, 0.12, 42, 44);
+        if (full && rng() < 0.5 && quartersPerBar > 3) add(drums, b, 3, 0.12, 42, 40);
       }
     }
   }

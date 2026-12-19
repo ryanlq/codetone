@@ -5,6 +5,9 @@
 上传旋律 MIDI → 自动生成和弦 / 贝斯 / 鼓三轨伴奏 → 试听并导出 WAV / MIDI。
 不用注册、不用积分、文件不上传，全部在浏览器本地处理；旋律轨锁定，一个音不改。
 三种风格：流行抒情 / 电子 / 古风（五声音阶开放和弦）。
+纯工具 App 界面（v2）：全视口 Piano Roll + 轨道条 + transport，无营销文案。
+编曲控制：「能量」滑杆实时调伴奏密度（稀疏→满编），「🎲 换一版」按种子生成
+不同编曲变体可反复掷/回退，按住听旋律做 A/B，空格播放/暂停，全页拖放 MIDI。
 
 ## 本地预览
 
@@ -17,11 +20,12 @@ python3 -m http.server 8000
 
 ## 结构
 
-- `index.html` — 页面（中文 UI，深色主题，含使用步骤与 FAQ）
+- `index.html` — 纯 App 界面（顶栏 / 轨道条 / Piano Roll / transport）
+- `favicon.svg` — 站点 icon（顶栏复用）
 - `js/music.js` — 核心：MIDI 解析、调性检测（Krumhansl）、三风格编曲、
   IR→Walzer ScoreV2 adapter、MIDI 导出、WAV 渲染（引擎 WASM ABI）
 - `js/main.js` — UI 逻辑：上传/拖放、示例旋律、Piano Roll 只读 canvas、
-  播放控制（首次点击解锁音频）、每轨静音/音量、A/B、导出
+  播放控制（首次点击解锁音频）、能量密度/种子变体、每轨静音/音量、按住 A/B、导出
 - `vendor/walzer/` — walzerjs 0.2.0（MIT）：`index.js` + `engine/`。
   引擎 wasm 以 base64 文本存放（`music-engine.wasm.b64`），页面加载时解码，
   以便全站以文本文件形式推送；纯合成音色，零采样，不含任何 opt-in 采样包。

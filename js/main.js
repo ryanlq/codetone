@@ -1,5 +1,5 @@
 import { parseMidi, exampleIR, arrange, irToScore, irToMidi, renderWav,
-         detectKey, keyLabel, NOTE_NAMES } from "./music.js";
+         detectKey, keyLabel } from "./music.js";
 import { Player, validateScore } from "../vendor/walzer/index.js";
 
 // The Walzer engine wasm is stored base64-encoded (music-engine.wasm.b64)
@@ -20,13 +20,27 @@ window.fetch = async (input, init) => {
 
 const $ = (id) => document.getElementById(id);
 const COLORS = { melody: "#e8b34b", chords: "#5ec8d8", bass: "#9b7ede", drums: "#e06c5c" };
+const TRACK_NAMES = { melody: "旋律", chords: "和弦", bass: "贝斯", drums: "鼓" };
 const state = {
-  baseIR: null, arranged: null, score: null, style: "pop", keyChoice: "auto",
+  baseIR: null, arranged: null, score: null, chordsPerBar: [],
+  style: "pop", keyChoice: "auto", density: 0.55, seed: 1, seedHistory: [],
   player: null, playerReady: null, playerQueue: Promise.resolve(),
   playBusy: false, playing: false, abMelodyOnly: false,
   levels: { melody: 1, chords: 1, bass: 1, drums: 1 },
   muted: { melody: false, chords: false, bass: false, drums: false },
 };
+
+// ---------- toast ----------
+let toastTimer = null;
+function toast(msg, { error = false, sticky = false } = {}) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.toggle("error", error);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  if (!sticky) toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+function hideToast() { $("toast").classList.remove("show"); }
 
 // Key selector options
 for (const mode of ["major", "minor"])
@@ -37,90 +51,112 @@ for (const mode of ["major", "minor"])
     $("key").appendChild(o);
   }
 
-function setStatus(msg) { $("status").textContent = msg; }
-
 async function refresh() {
   if (!state.baseIR) return;
   const key = state.keyChoice === "auto" ? null
     : { tonic: +state.keyChoice.split(":")[0], mode: state.keyChoice.split(":")[1] };
-  const { ir, key: usedKey, chordsPerBar } = arrange(state.baseIR, { style: state.style, key });
+  const { ir, key: usedKey, chordsPerBar } = arrange(state.baseIR, {
+    style: state.style, key, density: state.density, seed: state.seed,
+  });
   state.arranged = ir;
+  state.chordsPerBar = chordsPerBar;
   state.score = irToScore(ir, { style: state.style, title: "codetone" });
   const errors = validateScore(state.score);
   const b = state.baseIR;
-  $("info").innerHTML =
-    `<b>${b.sourceName}</b> · ${b.bpm} BPM${b.bpmFromFile ? "" : "（文件无 tempo，默认）"}` +
-    `${b.tempoCount > 1 ? `（文件含 ${b.tempoCount} 个 tempo，取第一个）` : ""} · ` +
-    `${b.timeSignature[0]}/${b.timeSignature[1]} · ${b.bars} 小节 · 旋律 ${b.tracks[0].notes.length} 音` +
-    (b.trackInfo.totalGroups > 1
-      ? ` · 多轨文件共 ${b.trackInfo.totalGroups} 组，取「${b.trackInfo.chosenName}」为旋律` : "") +
-    `<br>调性 <b>${keyLabel(usedKey)}</b>${state.keyChoice === "auto" ? "（自动检测）" : ""}` +
-    (errors.length ? `<br>⚠ Score 校验：${errors.join("; ")}` : "");
-  $("chords").innerHTML =
-    `<span class="chords-label">和弦进行</span>` +
-    chordsPerBar.map(c => `<span class="chord">${c}</span>`).join("");
-  drawRoll(0);
-  buildTrackControls();
-  updateTime(0);
+  $("fileName").textContent = b.sourceName;
+  $("fileName").title = b.trackInfo.totalGroups > 1
+    ? `多轨文件共 ${b.trackInfo.totalGroups} 组，取「${b.trackInfo.chosenName}」为旋律` : b.sourceName;
+  $("meta").innerHTML =
+    `<b>${keyLabel(usedKey)}</b> · ${b.bpm} BPM · ${b.timeSignature[0]}/${b.timeSignature[1]} · ${b.bars} 小节`;
+  $("variant").textContent = `#${state.seed}`;
+  $("prevVariant").disabled = state.seedHistory.length === 0;
+  if (errors.length) toast("Score 校验：" + errors.join("; "), { error: true });
+  drawRoll(state.player?.position() ?? 0);
+  updateTime(state.player?.position() ?? 0);
   if (state.player) {
     const player = state.player;
     const score = state.score;
     await queuePlayer(async () => {
-      if (state.playing) await player.update(score);
+      if (state.playing) await player.update(score); // seamless while playing
       else await player.load(score);
       applyLevels();
     });
   }
 }
+const refreshSafe = () => refresh().catch(e => toast("出错：" + e.message, { error: true }));
 
 function loadIR(ir) {
   state.baseIR = ir;
-  setStatus("");
-  refresh().catch(e => setStatus("出错：" + e.message));
+  state.seed = 1;
+  state.seedHistory = [];
+  hideToast();
+  refreshSafe();
 }
 
-// ---------- Piano roll (read-only) ----------
+// ---------- Piano roll (read-only, chord strip on top) ----------
 function drawRoll(playheadSec) {
   const canvas = $("roll");
   const dpr = window.devicePixelRatio || 1;
   const W = canvas.clientWidth, H = canvas.clientHeight;
-  if (canvas.width !== W * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+  if (!W || !H) return;
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#101216";
+  ctx.fillRect(0, 0, W, H);
   if (!state.arranged) return;
   const ir = state.arranged;
   const totalTicks = ir.bars * ir.ppq * ir.timeSignature[0] * 4 / ir.timeSignature[1];
+  const ticksPerBar = totalTicks / ir.bars;
+  const x = (tick) => tick / totalTicks * W;
+  const chordH = 28, drumH = 30;
+  const rollTop = chordH, rollH = H - chordH - drumH;
+  // chord strip
+  ctx.font = "600 13px -apple-system, 'PingFang SC', sans-serif";
+  ctx.textBaseline = "middle";
+  for (let b = 0; b < ir.bars; b++) {
+    ctx.fillStyle = b % 2 ? "#171a20" : "#1b1f27";
+    ctx.fillRect(x(b * ticksPerBar), 0, x(ticksPerBar), chordH);
+    ctx.fillStyle = COLORS.chords;
+    ctx.fillText(state.chordsPerBar[b] ?? "", x(b * ticksPerBar) + 7, chordH / 2 + 1);
+  }
+  ctx.strokeStyle = "#282d38";
+  ctx.beginPath(); ctx.moveTo(0, chordH); ctx.lineTo(W, chordH); ctx.stroke();
+  // pitch range
   let lo = 127, hi = 0;
   for (const t of ir.tracks) for (const n of t.notes) {
     if (t.id === "drums") continue;
     lo = Math.min(lo, n.pitch); hi = Math.max(hi, n.pitch);
   }
   lo = Math.max(0, lo - 2); hi = Math.min(127, hi + 2);
-  const drumH = 26, rollH = H - drumH;
-  const x = (tick) => tick / totalTicks * W;
-  const y = (pitch) => rollH - (pitch - lo + 1) / (hi - lo + 1) * rollH;
+  const y = (pitch) => rollTop + rollH - (pitch - lo + 1) / (hi - lo + 1) * rollH;
   const noteH = Math.max(3, rollH / (hi - lo + 1) - 1);
-  // bar lines
-  ctx.strokeStyle = "#262a33"; ctx.lineWidth = 1;
-  const ticksPerBar = totalTicks / ir.bars;
+  // bar + octave lines
+  ctx.strokeStyle = "#22262f"; ctx.lineWidth = 1;
   for (let b = 0; b <= ir.bars; b++) {
     ctx.beginPath(); ctx.moveTo(x(b * ticksPerBar), 0); ctx.lineTo(x(b * ticksPerBar), H); ctx.stroke();
   }
-  // octave lines (C)
-  ctx.strokeStyle = "#1c1f26";
+  ctx.strokeStyle = "#1a1e26";
   for (let p = lo; p <= hi; p++) if (p % 12 === 0) {
     ctx.beginPath(); ctx.moveTo(0, y(p) + noteH); ctx.lineTo(W, y(p) + noteH); ctx.stroke();
   }
+  // drum lane separator
+  ctx.strokeStyle = "#282d38";
+  ctx.beginPath(); ctx.moveTo(0, H - drumH); ctx.lineTo(W, H - drumH); ctx.stroke();
   for (const track of ir.tracks) {
     ctx.fillStyle = COLORS[track.id];
-    ctx.globalAlpha = state.muted[track.id] || (state.abMelodyOnly && track.id !== "melody") ? 0.18 : 0.9;
+    ctx.globalAlpha = state.muted[track.id] || (state.abMelodyOnly && track.id !== "melody") ? 0.16 : 0.92;
     for (const n of track.notes) {
       if (track.id === "drums") {
-        const dy = H - drumH + (n.pitch === 36 ? 16 : n.pitch === 38 ? 9 : 2);
-        ctx.fillRect(x(n.startTick), dy, Math.max(2, x(n.durTicks)), 5);
+        const dy = H - drumH + (n.pitch === 36 ? 19 : n.pitch === 38 ? 11 : 3);
+        ctx.fillRect(x(n.startTick), dy, Math.max(2, x(n.durTicks)), 6);
       } else {
-        ctx.fillRect(x(n.startTick), y(n.pitch), Math.max(2, x(n.durTicks) - 1), noteH);
+        ctx.beginPath();
+        ctx.roundRect(x(n.startTick), y(n.pitch), Math.max(2, x(n.durTicks) - 1), noteH, 2);
+        ctx.fill();
       }
     }
   }
@@ -133,26 +169,39 @@ function drawRoll(playheadSec) {
 }
 window.addEventListener("resize", () => drawRoll(state.player?.position() ?? 0));
 
-// ---------- Track controls ----------
+// ---------- Track controls (built once) ----------
 function buildTrackControls() {
   const box = $("tracks");
   box.innerHTML = "";
-  for (const track of state.arranged.tracks) {
+  for (const id of Object.keys(TRACK_NAMES)) {
     const row = document.createElement("div");
     row.className = "track";
-    row.innerHTML = `<span class="dot" style="--c:${COLORS[track.id]};background:${COLORS[track.id]}"></span>
-      <span class="name">${track.name}</span>`;
+    row.innerHTML = `<div class="head">
+        <span class="dot" style="background:${COLORS[id]}"></span>
+        <span class="name">${TRACK_NAMES[id]}</span>
+        ${id === "melody" ? '<span class="lock">锁定</span>' : ""}
+      </div>`;
     const mute = document.createElement("button");
-    mute.textContent = state.muted[track.id] ? "已静音" : "静音";
-    mute.className = state.muted[track.id] ? "muted" : "";
-    mute.onclick = () => { state.muted[track.id] = !state.muted[track.id]; buildTrackControls(); applyLevels(); drawRoll(state.player?.position() ?? 0); };
+    mute.textContent = "静音";
+    mute.title = `静音${TRACK_NAMES[id]}轨`;
+    mute.onclick = () => {
+      state.muted[id] = !state.muted[id];
+      mute.classList.toggle("muted", state.muted[id]);
+      mute.textContent = state.muted[id] ? "已静音" : "静音";
+      applyLevels();
+      drawRoll(state.player?.position() ?? 0);
+    };
     const vol = document.createElement("input");
-    vol.type = "range"; vol.min = 0; vol.max = 1.5; vol.step = 0.01; vol.value = state.levels[track.id];
-    vol.oninput = () => { state.levels[track.id] = +vol.value; applyLevels(); };
-    row.append(mute, vol);
+    vol.type = "range"; vol.min = 0; vol.max = 1.5; vol.step = 0.01; vol.value = state.levels[id];
+    vol.title = `${TRACK_NAMES[id]}轨音量`;
+    vol.oninput = () => { state.levels[id] = +vol.value; applyLevels(); };
+    row.querySelector(".head").appendChild(mute);
+    row.appendChild(vol);
     box.appendChild(row);
   }
 }
+buildTrackControls();
+
 function effectiveLevel(id) {
   if (state.muted[id]) return 0;
   if (state.abMelodyOnly && id !== "melody") return 0;
@@ -175,7 +224,6 @@ function queuePlayer(op) {
   state.playerQueue = run.catch(() => {});
   return run;
 }
-
 function ensurePlayer() {
   if (!state.player) {
     const player = new Player({ base: new URL("../vendor/walzer/", import.meta.url) });
@@ -213,15 +261,15 @@ function stopPlayback() {
   $("play").textContent = "▶ 播放";
   if (raf) cancelAnimationFrame(raf);
 }
-$("play").onclick = async () => {
+async function togglePlay() {
   if (state.playBusy) return;
   state.playBusy = true;
   const btn = $("play");
   const firstLoad = !state.player;
   if (firstLoad) {
     btn.disabled = true;
-    btn.textContent = "正在加载音频引擎…";
-    setStatus("首次播放需要加载本地音频引擎，稍等一下。");
+    btn.textContent = "加载引擎…";
+    toast("首次播放需要加载本地音频引擎，稍等一下。", { sticky: true });
   }
   try {
     const p = await ensurePlayer();
@@ -231,7 +279,7 @@ $("play").onclick = async () => {
     if (state.playing) { await p.pause(); stopPlayback(); return; }
     if (p.context.state !== "running") await p.context.resume();
     if (p.context.state !== "running") {
-      setStatus("浏览器还没放行声音，再点一次播放。");
+      toast("浏览器还没放行声音，再点一次播放。");
       return;
     }
     if (p.ended() || p.position() >= state.score.seconds - 0.05) await p.play(0);
@@ -239,17 +287,18 @@ $("play").onclick = async () => {
     else await p.play(0);
     state.playing = true;
     btn.textContent = "⏸ 暂停";
-    setStatus("");
+    hideToast();
     tickLoop();
   } catch (e) {
-    setStatus("播放出错：" + e.message);
+    toast("播放出错：" + e.message, { error: true });
     if (!state.playing) btn.textContent = "▶ 播放";
   } finally {
     btn.disabled = false;
-    if (!state.playing && btn.textContent === "正在加载音频引擎…") btn.textContent = "▶ 播放";
+    if (!state.playing && btn.textContent === "加载引擎…") btn.textContent = "▶ 播放";
     state.playBusy = false;
   }
-};
+}
+$("play").onclick = togglePlay;
 $("stop").onclick = async () => {
   if (!state.player || state.playBusy) return;
   await state.player.pause();
@@ -258,15 +307,57 @@ $("stop").onclick = async () => {
   updateTime(0);
   drawRoll(0);
 };
-$("ab").onclick = () => {
-  state.abMelodyOnly = !state.abMelodyOnly;
-  $("ab").textContent = state.abMelodyOnly ? "A/B：只听旋律" : "A/B：全部轨";
-  $("ab").classList.toggle("active", state.abMelodyOnly);
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement?.tagName ?? "")) {
+    e.preventDefault();
+    togglePlay();
+  }
+});
+
+// Hold-to-solo melody (A/B)
+const abBtn = $("ab");
+const setAB = (on) => {
+  if (state.abMelodyOnly === on) return;
+  state.abMelodyOnly = on;
+  abBtn.classList.toggle("holding", on);
   applyLevels();
   drawRoll(state.player?.position() ?? 0);
 };
+abBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); abBtn.setPointerCapture(e.pointerId); setAB(true); });
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"])
+  abBtn.addEventListener(ev, () => setAB(false));
+
+// ---------- Arrangement controls ----------
+document.querySelectorAll(".style").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".style").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.style = btn.dataset.style;
+    refreshSafe();
+  };
+});
+$("key").onchange = () => { state.keyChoice = $("key").value; refreshSafe(); };
+let densityTimer = null;
+$("density").addEventListener("input", (e) => {
+  state.density = +e.target.value / 100;
+  clearTimeout(densityTimer);
+  densityTimer = setTimeout(refreshSafe, 140);
+});
+$("dice").onclick = () => {
+  state.seedHistory.push(state.seed);
+  let next = state.seed;
+  while (next === state.seed) next = 1 + Math.floor(Math.random() * 9999);
+  state.seed = next;
+  refreshSafe();
+};
+$("prevVariant").onclick = () => {
+  if (!state.seedHistory.length) return;
+  state.seed = state.seedHistory.pop();
+  refreshSafe();
+};
 
 // ---------- Input ----------
+$("open").onclick = () => $("file").click();
 $("example").onclick = () => loadIR(exampleIR("pop"));
 $("exampleGuofeng").onclick = () => {
   state.style = "guofeng";
@@ -274,32 +365,32 @@ $("exampleGuofeng").onclick = () => {
     b.classList.toggle("active", b.dataset.style === "guofeng"));
   loadIR(exampleIR("guofeng"));
 };
-document.querySelectorAll(".style").forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll(".style").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.style = btn.dataset.style;
-    refresh().catch(e => setStatus("出错：" + e.message));
-  };
-});
-$("key").onchange = () => { state.keyChoice = $("key").value; refresh().catch(e => setStatus("出错：" + e.message)); };
 async function handleFile(file) {
   try {
     if (file.size === 0) throw new Error("这个文件是空的，换一个 .mid 文件试试");
-    if (file.size > 20 * 1024 * 1024) throw new Error("文件太大了（超过 20MB），旋律 MIDI 一般只有几十 KB，请确认选对了文件");
+    if (file.size > 20 * 1024 * 1024) throw new Error("文件太大了（超过 20MB），旋律 MIDI 一般只有几十 KB");
     const buf = await file.arrayBuffer();
     loadIR(parseMidi(buf, file.name));
-  } catch (e) { setStatus("没能打开这个文件：" + e.message); }
+    toast(`已载入 ${file.name}`);
+  } catch (e) { toast("没能打开这个文件：" + e.message, { error: true }); }
 }
-$("file").onchange = (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); };
-const drop = $("drop");
-drop.onclick = () => $("file").click();
-drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-drop.ondragleave = () => drop.classList.remove("over");
-drop.ondrop = (e) => {
-  e.preventDefault(); drop.classList.remove("over");
+$("file").onchange = (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); e.target.value = ""; };
+// Full-window drag & drop
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  if (++dragDepth === 1) $("dragOverlay").classList.add("over");
+});
+window.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) { dragDepth = 0; $("dragOverlay").classList.remove("over"); }
+});
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  $("dragOverlay").classList.remove("over");
   if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
-};
+});
 
 // ---------- Export ----------
 function download(blob, name) {
@@ -312,7 +403,7 @@ function download(blob, name) {
 $("exportMidi").onclick = () => {
   if (!state.arranged) return;
   download(irToMidi(state.arranged), "codetone-arranged.mid");
-  setStatus("编曲 MIDI 已导出（四轨完整版）");
+  toast("编曲 MIDI 已导出（四轨）");
 };
 $("exportWav").onclick = async () => {
   if (!state.arranged) return;
@@ -324,12 +415,12 @@ $("exportWav").onclick = async () => {
     const score = irToScore(state.arranged, { style: state.style, title: "codetone", trackLevels: levels });
     const { blob, seconds, peak } = await renderWav(
       score, new URL("../vendor/walzer/engine/music-engine.wasm", import.meta.url),
-      (p) => setStatus(`渲染 WAV 中… ${Math.round(p * 100)}%`));
+      (p) => toast(`渲染 WAV 中… ${Math.round(p * 100)}%`, { sticky: true }));
     download(blob, "codetone.wav");
-    setStatus(`WAV 已导出：${seconds.toFixed(1)} 秒，峰值 ${peak.toFixed(2)}`);
-  } catch (e) { setStatus("WAV 渲染失败：" + e.message); }
+    toast(`WAV 已导出：${seconds.toFixed(1)} 秒，峰值 ${peak.toFixed(2)}`);
+  } catch (e) { toast("WAV 渲染失败：" + e.message, { error: true }); }
   btn.disabled = false;
 };
 
-// Start with the example so the page is immediately playable.
+// Start with the example so the app is immediately playable.
 loadIR(exampleIR());
